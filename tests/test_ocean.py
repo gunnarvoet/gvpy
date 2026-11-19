@@ -2,6 +2,7 @@ from pathlib import Path
 
 import gsw
 import numpy as np
+import pytest
 import xarray as xr
 
 import gvpy
@@ -124,3 +125,27 @@ def test_nsqfcn_sort_uses_pressure_for_absolute_salinity(monkeypatch):
     assert any(c.size == p.size and np.allclose(c, p, atol=1) for c in calls)
     assert not any(c.size == p.size and np.allclose(c, t, atol=1) for c in calls)
     assert (n2 > 0).all()
+
+
+def _signed_area(w):
+    return 0.5 * np.sum(w.real[:-1] * w.imag[1:] - w.real[1:] * w.imag[:-1])
+
+
+def test_tidal_ellipse_axes_and_sense():
+    w = gvpy.ocean.tidal_ellipse(2.0, 0.5, 30.0, 0.0, n=721)
+    assert np.abs(w).max() == pytest.approx(2.0, rel=1e-5)
+    assert np.abs(w).min() == pytest.approx(0.5, rel=1e-5)
+    assert np.rad2deg(np.angle(w[np.argmax(np.abs(w))])) % 180 == pytest.approx(
+        30.0, abs=0.5
+    )
+    assert _signed_area(w) == pytest.approx(np.pi * 2.0 * 0.5, rel=1e-3)
+    wcw = gvpy.ocean.tidal_ellipse(2.0, -0.5, 30.0, 0.0, n=721)
+    assert _signed_area(wcw) == pytest.approx(-np.pi * 2.0 * 0.5, rel=1e-3)
+
+
+def test_tidal_ellipse_phase():
+    # at phi = 0 the velocity is the major axis rotated back by the phase
+    assert gvpy.ocean.tidal_ellipse(1.0, 0.0, 0.0, 90.0, n=5)[0] == pytest.approx(
+        0.0, abs=1e-12
+    )
+    assert gvpy.ocean.tidal_ellipse(1.0, 0.0, 0.0, 0.0, n=5)[0] == pytest.approx(1.0)

@@ -380,6 +380,56 @@ def plot_watch_circle(lon, lat, radius, ax, zorder=50, ec="b", alpha=1):
     )
 
 
+def plot_tidal_ellipse(
+    lon, lat, w, ax, km_per_ms, color="C3", lw=1.5, label=None, mark_phase=True
+):
+    """Plot a tidal ellipse as a hodograph centered on a map position.
+
+    Velocity is converted to map distance with `km_per_ms` on a local
+    tangent plane, so the shape is true at the center latitude.
+
+    Parameters
+    ----------
+    lon : float
+        Longitude of the center.
+    lat : float
+        Latitude of the center.
+    w : array-like of complex
+        Velocity $u + iv$ in m/s around one cycle, for example from
+        `gvpy.ocean.tidal_ellipse`.
+    ax : cartopy.mpl.geoaxes.GeoAxes
+        Axis instance for plotting.
+    km_per_ms : float
+        Map distance in km per 1 m/s of velocity.
+    color : color, optional
+        Line color. Defaults to "C3".
+    lw : float, optional
+        Line width. Defaults to 1.5.
+    label : str, optional
+        Legend label.
+    mark_phase : bool, optional
+        Mark the first point of `w` with a dot and draw a line to it from
+        the center. Defaults to True.
+
+    Returns
+    -------
+    elon, elat : np.ndarray
+        Longitude and latitude of the plotted curve.
+    """
+    r = 6371e3
+    d = np.asarray(w) * km_per_ms * 1e3
+    elat = lat + np.rad2deg(d.imag / r)
+    elon = lon + np.rad2deg(d.real / (r * np.cos(np.deg2rad(lat))))
+    pc = ccrs.PlateCarree()
+    ax.plot(elon, elat, color=color, lw=lw, transform=pc, zorder=30, label=label)
+    if mark_phase:
+        ax.plot(
+            [lon, elon[0]], [lat, elat[0]], color=color, lw=0.8, transform=pc, zorder=30
+        )
+        ax.plot(elon[0], elat[0], "o", color=color, ms=3, transform=pc, zorder=31)
+    return elon, elat
+
+
 def _axes_to_lonlat(ax, coords):
     """(lon, lat) from axes coordinates."""
     display = ax.transAxes.transform(coords)

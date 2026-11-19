@@ -1986,6 +1986,45 @@ def tidal_constituent_period():
     return constit
 
 
+def tidal_ellipse(major, minor, inc, phase, n=73):
+    """Velocity around one cycle of a tidal constituent from its ellipse.
+
+    With semi-major axis $a$, signed semi-minor axis $b$, inclination
+    $\\theta$ and phase $g$ (the conventions of `utide`), the velocity
+    $w = u + iv$ is $W_+ e^{i\\phi} + W_- e^{-i\\phi}$ with
+
+    $W_+ = (a + b)/2 \\, e^{i(\\theta - g)}$,
+    $W_- = (a - b)/2 \\, e^{i(\\theta + g)}$,
+
+    for the astronomical argument $\\phi$ from 0 to $2\\pi$.
+
+    Parameters
+    ----------
+    major : float
+        Semi-major axis.
+    minor : float
+        Semi-minor axis, positive for counterclockwise rotation.
+    inc : float
+        Inclination of the major axis in degrees counterclockwise from east.
+    phase : float
+        Phase in degrees.
+    n : int, optional
+        Number of points. The first and last coincide.
+
+    Returns
+    -------
+    np.ndarray
+        Complex velocity $u + iv$ in the units of `major`. The first point is
+        the velocity at $\\phi = 0$ and the sequence runs in the sense of
+        rotation.
+    """
+    th, g = np.deg2rad(inc), np.deg2rad(phase)
+    wp = (major + minor) / 2 * np.exp(1j * (th - g))
+    wm = (major - minor) / 2 * np.exp(1j * (th + g))
+    phi = np.linspace(0, 2 * np.pi, n)
+    return wp * np.exp(1j * phi) + wm * np.exp(-1j * phi)
+
+
 def _consec_blocks(idx=None, combine_gap=0, combine_run=0):
     """
     block_idx = consec_blocks(idx,combine_gap=0, combine_run=0)

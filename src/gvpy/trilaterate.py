@@ -1,6 +1,33 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""Module gvpy.trilaterate for oceanographic mooring trilateration."""
+"""Module gvpy.trilaterate for oceanographic mooring trilateration.
+
+Usage
+-----
+Create a `Trilateration`, add one survey point per `add_ranges` call, then
+call `Trilateration.solve`:
+
+```python
+tri = gv.trilaterate.Trilateration(
+    "M1", plan_lon=lon, plan_lat=lat, bottom_depth=2200, nav=nav, topo=topo
+)
+tri.add_ranges(times=times1, distances=ranges1)
+tri.add_ranges(times=times2, distances=ranges2)
+tri.add_ranges(times=times3, distances=ranges3)
+tri.solve()
+tri.print_result()
+```
+
+`Trilateration.solve` is the default solver. It fits position and a common
+range bias to all ranges at all points in one least-squares fit, takes any
+number of points with any number of ranges each, and reports the bias,
+residuals and a position error.
+
+`Trilateration.trilaterate` is kept for backwards compatibility, so results
+from earlier notebooks can be reproduced. It uses one range per point,
+needs exactly three points, and falls back to the mean of 2-point solutions
+that are pulled toward the planned position. Do not use it for new work.
+"""
 
 import cartopy.crs as ccrs
 import gsw
@@ -18,7 +45,7 @@ import gvpy as gv
 class TrilaterationResult:
     "Holds results from triangulation."
 
-    def __init__(self, lon, lat, error, offset=None):
+    def __init__(self, lon, lat, error, offset=None, bias=None, residuals=None):
         """Generate object holding results from trilateration calculation.
 
         Parameters
@@ -28,15 +55,24 @@ class TrilaterationResult:
         lat : float
             Latitude
         error : float
-            Error estimate
+            Error estimate. From `trifun` (`Trilateration.trilaterate`) this is
+            the fitted common range bias in m. From `solve_ranges`
+            (`Trilateration.solve`) it is the 1-sigma position uncertainty in
+            m.
         offset : float
             Distance to planned location in m
+        bias : float, optional
+            Fitted common range bias in m, set by `solve_ranges`. See there.
+        residuals : array-like, optional
+            Range residuals in m, one per sounding, set by `solve_ranges`.
         """
 
         self.lon = lon
         self.lat = lat
         self.error = error
         self.offset = offset
+        self.bias = bias
+        self.residuals = None if residuals is None else np.asarray(residuals)
 
     def __repr__(self):
         offset = "None" if self.offset is None else f"{self.offset:4.1f}"
@@ -83,10 +119,14 @@ class Range:
         self.distance = distance
         self.sn = sn
         # unpack position information or extract from navigational data
-        if type(pos) is tuple:
-            self.lon, self.lat = pos
-        elif type(pos) is xr.Dataset:
+        if isinstance(pos, xr.Dataset):
             self.find_location(pos)
+        else:
+            # a (lon, lat) pair, also when wrapped in a one-element list
+            pos = np.asarray(pos, dtype=float).ravel()
+            if pos.size != 2:
+                raise ValueError("pos must be one (lon, lat) pair or a ship track")
+            self.lon, self.lat = pos
 
     def find_location(self, pos: xr.Dataset):
         """Find ship location for sounding time in GPS track.
@@ -152,17 +192,20 @@ class Point:
     def __repr__(self):
         return f"{self.mooring}\n{self.lon}\n{self.lat}\n{self.distances}"
 
-    def horizontal_distance(self, bottom_depth):
+    def horizontal_distance(self, bottom_depth, scale=1.0):
         """Calculate horizontal distance from sounding and bottom depth.
 
         Parameters
         ----------
         bottom_depth : float
-            Bottom depth
+            Vertical distance between transducer and release.
+        scale : float, optional
+            Factor applied to the slant ranges before the conversion, for
+            example a sound speed ratio. Defaults to 1.
         """
 
-        self.hdist = np.sqrt(self.distances**2 - bottom_depth**2)
-        self.hdist = np.array([self.hdist]) if self.hdist.size == 1 else self.hdist
+        self.hdist = np.sqrt((scale * self.distances) ** 2 - bottom_depth**2)
+        self.hdist = np.atleast_1d(self.hdist).ravel()
 
     def _input_to_ranges(self):
         """Convert input to Point into Ranges."""
@@ -196,11 +239,53 @@ class Trilateration:
         topo=None,
         nav=None,
         drop_time=None,
+        transducer_depth=0.0,
+        release_height=0.0,
+        sound_speed_ratio=1.0,
     ):
+        """Trilaterate one mooring from acoustic ranges to its release.
+
+        Add survey points with `add_ranges`, then solve with `solve` (the
+        default). `trilaterate` is kept for backwards compatibility only.
+
+        Parameters
+        ----------
+        mooring : str
+            Mooring name.
+        plan_lon, plan_lat : float
+            Planned anchor position. Also the solver's initial guess.
+        bottom_depth : float, optional
+            Water depth at the site in m.
+        topo : xr.DataArray, optional
+            Bathymetry (positive depth) with `lon` and `lat` coordinates. Smith
+            & Sandwell is downloaded if not provided.
+        nav : xr.Dataset, optional
+            Ship track with `lon` and `lat` along `time`. Needed for ranges
+            given as times and for `drop_time`.
+        drop_time : str or np.datetime64, optional
+            Anchor drop time.
+        transducer_depth : float, optional
+            Depth of the ranging transducer in m. Defaults to 0.
+        release_height : float, optional
+            Height of the release above the seafloor in m. Defaults to 0.
+        sound_speed_ratio : float, optional
+            Mean sound speed over the water column divided by the sound speed
+            the deck unit assumed. Slant ranges are multiplied by it.
+            Defaults to 1.
+
+        Notes
+        -----
+        Slant ranges are converted to horizontal ranges with the vertical
+        distance `bottom_depth - transducer_depth - release_height`. With the
+        defaults this is `bottom_depth`, as in earlier versions.
+        """
         self.mooring = mooring
         self.plan_lon = plan_lon
         self.plan_lat = plan_lat
         self.bottom_depth = bottom_depth
+        self.transducer_depth = transducer_depth
+        self.release_height = release_height
+        self.sound_speed_ratio = sound_speed_ratio
         self.points = []
         if topo is None:
             self.add_smith_sandwell()
@@ -217,12 +302,30 @@ class Trilateration:
             deltat = slice(self.drop_time - np.timedelta64(20, "m"), self.drop_time)
             self.drop_approach = self.nav.sel(time=deltat)
 
+    @property
+    def vertical_distance(self):
+        """Vertical distance between transducer and release in m."""
+        return self.bottom_depth - self.transducer_depth - self.release_height
+
     def add_ranges(self, distances, times=None, pos=None):
+        """Add one survey point.
+
+        Parameters
+        ----------
+        distances : float or list
+            Slant ranges in m.
+        times : str or list, optional
+            Times of the ranges. Positions come from `nav`.
+        pos : tuple or list of tuples, optional
+            Positions (lon, lat) of the ranges. Give either `times` or `pos`.
+        """
+        if pos is not None and times is not None:
+            raise ValueError("give either times or pos, not both")
         if pos is None:
             p = Point(self.mooring, distances=distances, times=times, nav=self.nav)
-        elif times is None:
+        else:
             p = Point(self.mooring, distances=distances, pos=pos)
-        p.horizontal_distance(self.bottom_depth)
+        p.horizontal_distance(self.vertical_distance, scale=self.sound_speed_ratio)
         self.points.append(p)
 
     def add_smith_sandwell(self):
@@ -240,7 +343,48 @@ class Trilateration:
             ax.plot(p.lon, p.lat, "k.")
         return ax
 
+    def solve(self, bias=True):
+        """Solve for the anchor position with all ranges at all points.
+
+        One least-squares fit over every range of every point, see
+        `solve_ranges`. Points may hold different numbers of ranges and there
+        may be more than three points. Sets `result`, including `depth` from
+        `topo`. Unlike `trilaterate`, there is no fallback to 2-point
+        solutions.
+
+        Parameters
+        ----------
+        bias : bool, optional
+            Fit a common range bias. Defaults to True. Needs at least three
+            points.
+
+        Returns
+        -------
+        TrilaterationResult
+        """
+        if len(self.points) < (3 if bias else 2):
+            raise ValueError(f"{len(self.points)} points are too few to solve")
+        lon = np.concatenate([np.ravel(p.lon) for p in self.points])
+        lat = np.concatenate([np.ravel(p.lat) for p in self.points])
+        hdist = np.concatenate([np.ravel(p.hdist) for p in self.points])
+        res = solve_ranges(lon, lat, hdist, self.plan_lon, self.plan_lat, bias=bias)
+        res.calculate_offset(self.plan_lon, self.plan_lat)
+        for attr in ("reserr", "result_3point"):
+            if hasattr(self, attr):
+                delattr(self, attr)
+        self.result = res
+        self.add_actual_depth()
+        return res
+
     def trilaterate(self, i=0):
+        """Solve with the i-th range of each of exactly three points.
+
+        Kept for backwards compatibility, to reproduce results from earlier
+        notebooks. Use `solve` for new work. `solve` uses all ranges and
+        avoids the 2-point fallback in `compare_trilateration_solutions`,
+        whose 2-point solutions are underdetermined and pulled toward the
+        planned position.
+        """
         # select i-th sounding at each point
         lon = [p.lon[i] for p in self.points]
         lat = [p.lat[i] for p in self.points]
@@ -311,20 +455,22 @@ class Trilateration:
     def plot_map(self):
         projection = ccrs.Mercator()
         cmap = "Blues"
-        fig, (ax, axr) = plt.subplots(
-            nrows=1,
-            ncols=2,
-            figsize=(9, 8),
+        fig, ax = plt.subplots(
+            figsize=(6, 6),
             subplot_kw={"projection": projection},
         )
 
         mindepth = np.min(self.b)
         maxdepth = np.max(self.b)
+        levels = np.arange(mindepth, maxdepth, 20)
+        if levels.size < 2:
+            # less than 20 m of relief in the map
+            levels = np.array([mindepth - 10, mindepth + 10])
         ax.contourf(
             self.b.lon,
             self.b.lat,
             self.b,
-            np.arange(mindepth, maxdepth, 20),
+            levels,
             cmap=cmap,
             vmin=mindepth,
             vmax=maxdepth + 20,
@@ -466,3 +612,84 @@ def trifun(sndlon, sndlat, sndhdist, planlon=None, planlat=None):
     out = TrilaterationResult(lon=res.x[0], lat=res.x[1], error=res.x[2])
 
     return out
+
+
+def solve_ranges(lon, lat, hdist, lon0, lat0, bias=True):
+    """Least-squares anchor position from horizontal ranges.
+
+    Fits the anchor position, and optionally a range bias common to all
+    ranges, to any number of ranges taken from any number of ship positions.
+    The unknowns are east and north offsets in m from (`lon0`, `lat0`), which
+    is also the initial guess.
+
+    Parameters
+    ----------
+    lon, lat : array-like
+        Ship positions, one per range.
+    hdist : array-like
+        Horizontal ranges in m.
+    lon0, lat0 : float
+        Initial guess, typically the planned position.
+    bias : bool, optional
+        Fit a common range bias. Defaults to True. Needs ranges from at least
+        three positions that are not on one line.
+
+    Returns
+    -------
+    TrilaterationResult
+        `lon`, `lat`; `bias` in m, positive when the horizontal ranges are
+        longer than the fitted distances; `residuals` in m, fitted distance
+        plus bias minus range; `error`, the 1-sigma position uncertainty in m
+        from the residual variance and the Jacobian, NaN when there are no
+        more ranges than unknowns.
+
+    Notes
+    -----
+    `error` only reflects scatter between ranges. Errors common to all ranges,
+    such as sound speed or the vertical distance used to get horizontal
+    ranges, end up in `bias` and in the position, not in `error`.
+    """
+    lon = np.asarray(lon, dtype=float).ravel()
+    lat = np.asarray(lat, dtype=float).ravel()
+    hdist = np.asarray(hdist, dtype=float).ravel()
+    if not lon.size == lat.size == hdist.size:
+        raise ValueError("lon, lat and hdist need the same number of values")
+    nparam = 3 if bias else 2
+    if hdist.size < nparam:
+        raise ValueError(f"{hdist.size} ranges are too few for {nparam} unknowns")
+
+    # meters per degree at the initial guess
+    step = 1e-3
+    m_lon = gsw.distance([lon0, lon0 + step], [lat0, lat0], p=0)[0] / step
+    m_lat = gsw.distance([lon0, lon0], [lat0, lat0 + step], p=0)[0] / step
+
+    def to_lonlat(x):
+        return lon0 + x[0] / m_lon, lat0 + x[1] / m_lat
+
+    def residuals(x):
+        xlon, xlat = to_lonlat(x)
+        d = gsw.distance(
+            np.stack([np.full_like(lon, xlon), lon]),
+            np.stack([np.full_like(lat, xlat), lat]),
+            p=0,
+            axis=0,
+        )[0]
+        r = d - hdist
+        return r + x[2] if bias else r
+
+    sol = least_squares(residuals, np.zeros(nparam))
+    dof = hdist.size - nparam
+    if dof > 0:
+        s2 = np.sum(sol.fun**2) / dof
+        cov = s2 * np.linalg.pinv(sol.jac.T @ sol.jac)
+        error = float(np.sqrt(cov[0, 0] + cov[1, 1]))
+    else:
+        error = np.nan
+    xlon, xlat = to_lonlat(sol.x)
+    return TrilaterationResult(
+        lon=float(xlon),
+        lat=float(xlat),
+        error=error,
+        bias=float(sol.x[2]) if bias else 0.0,
+        residuals=sol.fun,
+    )

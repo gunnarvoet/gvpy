@@ -11,6 +11,16 @@ it here for ease of use as the original code does not come as installable
 package. I may also be adding some notes. Many thanks to Joern for sharing his code!
 
 See also [notes that come with Jody Klymak's GM Matlab toolbox](http://jklymak.github.io/GarrettMunkMatlab/).
+
+Note on the `K_*` and `P_*` functions: they follow Munk (1981, eq. 9.23a),
+where the horizontal velocity spectrum
+$F_u(\omega, j) = b^2 N_0 N (\omega^2 + f^2) \omega^{-2} E(\omega, j)$ is the
+spectrum of $u^2 + v^2$ and $N^2 F_\zeta$ is the spectrum of $N^2 \zeta^2$.
+Despite their names, `K_*` and `P_*` are therefore twice the horizontal kinetic
+and the potential energy per unit mass. Their sum is $2 F_e$, with
+$F_e = b^2 N_0 N E(\omega, j)$ the energy spectrum. `calc_E_omg` and
+`plot_E_omg` return energies (halved) and, in `calc_E_omg`, the $u^2 + v^2$
+spectrum as `UV`.
 """
 
 # Copyright (C) 2016 Joern Callies
@@ -116,6 +126,7 @@ def E_k_j(k, j, f, N, N0, b):
 def P_k_j(k, j, f, N, N0, b):
     # potential energy spectrum (N^2 times displacement spectrum) as a function
     # of hor. wavenumber k and mode number j
+    # (gvpy note: spectrum of N^2 zeta^2, twice the potential energy)
     omg = omg_k_j(k, j, f, N0, b)
     return b**2 * N0 * N * (omg**2 - f**2) / omg**2 * E_k_j(k, j, f, N, N0, b)
 
@@ -123,6 +134,7 @@ def P_k_j(k, j, f, N, N0, b):
 def K_k_j(k, j, f, N, N0, b):
     # kinetic energy spectrum as a function of hor. wavenumber k and mode
     # number j
+    # (gvpy note: spectrum of u^2 + v^2, twice the horizontal kinetic energy)
     omg = omg_k_j(k, j, f, N0, b)
     return b**2 * N0 * N * (omg**2 + f**2) / omg**2 * E_k_j(k, j, f, N, N0, b)
 
@@ -143,11 +155,14 @@ def eta_k_j(k, j, f, N, N0, b):
 def P_omg_j(omg, j, f, N, N0, b):
     # potential energy spectrum (N^2 times displacement spectrum) as a function
     # of frequency omg and mode number j
+    # (gvpy note: spectrum of N^2 zeta^2, twice the potential energy)
     return b**2 * N0 * N * (omg**2 - f**2) / omg**2 * E_omg_j(omg, j, f)
 
 
 def K_omg_j(omg, j, f, N, N0, b):
     # kinetic energy spectrum as a function of frequency omg and mode number j
+    # (gvpy note: spectrum of u^2 + v^2 [Munk 1981, eq. 9.23a], twice the
+    # horizontal kinetic energy)
     return b**2 * N0 * N * (omg**2 + f**2) / omg**2 * E_omg_j(omg, j, f)
 
 
@@ -193,7 +208,11 @@ def calc_1d(k, S):
 
 
 def plot_E_omg(N, lat):
-    """Plot energy (PE & KE) spectra in frequency space.
+    r"""Plot energy (PE & KE) spectra in frequency space.
+
+    KE is the horizontal kinetic energy $\frac{1}{2}(u^2 + v^2)$ and PE the
+    potential energy $\frac{1}{2} N^2 \zeta^2$, half of the `K_omg_j` and
+    `P_omg_j` mode sums.
 
     Parameters
     ----------
@@ -205,6 +224,10 @@ def plot_E_omg(N, lat):
     Returns
     -------
     ax
+    omg : np.ndarray
+        Frequency (rad/s).
+    K_omg, P_omg : np.ndarray
+        KE and PE spectral density (m²/s² per rad/s).
     """
     # GM81 is symmetric in f, use |f| so southern latitudes work
     f = np.abs(gv.ocean.inertial_frequency(lat))
@@ -237,9 +260,9 @@ def plot_E_omg(N, lat):
     K_k_j = gv.gm81.K_k_j(K, J, f, N, N0, b)
     P_k_j = gv.gm81.P_k_j(K, J, f, N, N0, b)
 
-    # sum over modes (j refers to modes)
-    K_omg = np.sum(K_omg_j, axis=1)
-    P_omg = np.sum(P_omg_j, axis=1)
+    # sum over modes (j refers to modes); K and P are twice the energies
+    K_omg = 0.5 * np.sum(K_omg_j, axis=1)
+    P_omg = 0.5 * np.sum(P_omg_j, axis=1)
     _K_k = np.sum(K_k_j, axis=1)
     _P_k = np.sum(P_k_j, axis=1)
 
@@ -255,7 +278,7 @@ def plot_E_omg(N, lat):
 
 
 def calc_E_omg(N, lat):
-    """Calculate energy (PE & KE) spectra in frequency space.
+    r"""Calculate energy (PE & KE) spectra in frequency space.
 
     Parameters
     ----------
@@ -267,7 +290,17 @@ def calc_E_omg(N, lat):
     Returns
     -------
     E : xr.Dataset
-        Dataset with KE and PE in frequency space.
+        Spectral densities per rad/s on `omega` (rad/s):
+
+        - `KE`: horizontal kinetic energy $\frac{1}{2}(u^2 + v^2)$. GM is
+          horizontally isotropic, so this is also the spectrum of a single
+          velocity component.
+        - `PE`: potential energy $\frac{1}{2} N^2 \zeta^2$.
+        - `UV`: $u^2 + v^2$, Munk's $F_u$ (twice `KE`), the reference for a
+          rotary spectrum summed over both components.
+
+        `KE` + `PE` integrates to the GM energy per unit mass over the
+        frequency range.
     """
     # GM81 is symmetric in f, use |f| so southern latitudes work
     f = np.abs(gv.ocean.inertial_frequency(lat))
@@ -297,15 +330,17 @@ def calc_E_omg(N, lat):
     P_omg_j = gv.gm81.P_omg_j(Omg, J, f, N, N0, b)
 
     # sum over modes (j refers to modes)
-    K_omg = np.sum(K_omg_j, axis=1)
+    # K and P are the spectra of u^2 + v^2 and N^2 zeta^2, twice the energies
+    UV_omg = np.sum(K_omg_j, axis=1)
     P_omg = np.sum(P_omg_j, axis=1)
 
     E = xr.Dataset(
         data_vars=dict(
-            KE=(("omega"), K_omg),
-            PE=(("omega"), P_omg),
+            KE=(("omega"), 0.5 * UV_omg, {"long_name": "horizontal kinetic energy, (u² + v²)/2"}),
+            PE=(("omega"), 0.5 * P_omg, {"long_name": "potential energy, N² ζ²/2"}),
+            UV=(("omega"), UV_omg, {"long_name": "horizontal velocity variance, u² + v²"}),
         ),
-        coords=dict(omega=(("omega"), omg)),
+        coords=dict(omega=(("omega"), omg, {"units": "rad/s"})),
     )
 
     return E

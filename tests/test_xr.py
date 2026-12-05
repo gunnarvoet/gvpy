@@ -162,7 +162,7 @@ def test_plot_spectrum_gm_is_density_per_cpd():
         np.random.default_rng(1).normal(size=time.size), coords=dict(time=time)
     )
     ax = da.gv.plot_spectrum(lat=30.0, N=2e-3)
-    gm = next(line for line in ax.get_lines() if line.get_label() == "KE")
+    gm = next(line for line in ax.get_lines() if line.get_label() == "GM81")
     E = gv.gm81.calc_E_omg(N=2e-3, lat=30.0)
     np.testing.assert_allclose(
         np.trapezoid(gm.get_ydata(), gm.get_xdata()),

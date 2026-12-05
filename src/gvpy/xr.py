@@ -309,7 +309,7 @@ class GunnarsAccessor:
     def plot_spectrum(
         self, ax=None, N=None, nwind=2, lat=None, color="0.2", show_gm=True, **kwargs
     ):
-        """Plot power spectral density with respect to cpd.
+        r"""Plot power spectral density with respect to cpd.
 
         Spectral densities are converted from per rad/s (as returned by
         `gvpy.signal.psd` and `gvpy.gm81.calc_E_omg`) to per cpd, so that the
@@ -317,6 +317,12 @@ class GunnarsAccessor:
 
         The y-limits follow the plotted data and grow when another spectrum is
         added with `ax`. Limits set by the caller are left alone.
+
+        The GM81 reference matches the input. For a real series (one velocity
+        component) it is the horizontal kinetic energy spectrum
+        $\frac{1}{2}(u^2 + v^2)$, which equals the spectrum of one component in
+        the isotropic GM model. For a complex series $u + iv$ it is the
+        $u^2 + v^2$ spectrum, twice that.
 
         Parameters
         ----------
@@ -411,10 +417,12 @@ class GunnarsAccessor:
             N = 2e-3
         if newax and show_gm:
             E = gv.gm81.calc_E_omg(N=N, lat=lat)
+            # one component (real) compares to KE, u + iv (complex) to u² + v²
+            gm_ref = E.UV if np.iscomplexobj(g) else E.KE
             ax.plot(
                 E.omega * rad_per_s_to_cpd,
-                E.KE * cpd_density,
-                label="KE",
+                gm_ref * cpd_density,
+                label="GM81",
                 color="C3",
             )
             # slope guides start above the spectrum at their low-frequency end

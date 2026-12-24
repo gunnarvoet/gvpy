@@ -3,6 +3,15 @@
 Entries from 2023.12 onward are summarized from commit messages, grouped by
 release tag, and list notable changes only.
 
+## Unreleased
+
+Changes that alter existing results or figures:
+
+-   `ocean.nsqfcn` converts pressure to depth with hydrostatic balance and
+    uses local gravity. It used to treat 1 dbar as 1 m. N² increases by
+    about 0.5% near the surface and 3% near 5000 dbar. This also changes
+    N² from `mod.add_n2` and `mp.add_nsquared_smoothed`.
+
 ## 2026.10.1 (2026-10-31)
 
 Changes that alter existing results or figures:

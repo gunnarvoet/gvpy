@@ -31,7 +31,8 @@ def nsqfcn(s, t, p, p0, dp, lon, lat, verbose=False, sort=False):
         p0+dp, p0+2dp, ....,
     (3) computes upper and lower potential densities at
         p0+dp/2, p0+3dp/2,...,
-    (4) converts differences in potential density into nsq
+    (4) converts differences in potential density into nsq with hydrostatic
+        balance and local gravity
     (5) returns NaNs if the filtered pressure is not
         monotonic.
 
@@ -77,8 +78,6 @@ def nsqfcn(s, t, p, p0, dp, lon, lat, verbose=False, sort=False):
     (2 \pi) / \sqrt{N^2}
     $$
     """
-    G = 9.80655
-
     # Make sure data has dtype np.ndarray
     if type(s) is not np.ndarray:
         s = np.array(s)
@@ -174,7 +173,11 @@ def nsqfcn(s, t, p, p0, dp, lon, lat, verbose=False, sort=False):
         pd_l = gsw.pot_rho_t_exact(sa_l, t_ep[1:], pwin[1:], pout)
 
         # Compute buoyancy frequency squared
-        n2 = G * (pd_l - pd_u) / (dp * pd_u)
+        # Hydrostatic balance, dz = dP / (rho * g), gives
+        # N^2 = g / rho * drho / dz = g^2 * drho / dP with dP in Pa.
+        dbar_to_pa = 1e4
+        g = gsw.grav(lat, pout)
+        n2 = g**2 * (pd_l - pd_u) / (dbar_to_pa * dp)
 
     else:
         if verbose:
